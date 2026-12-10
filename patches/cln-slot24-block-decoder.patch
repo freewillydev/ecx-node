@@ -1,0 +1,65 @@
+--- a/bitcoin/chainparams.h
++++ b/bitcoin/chainparams.h
+@@ -51,6 +51,7 @@
+ 	/* Version codes for BIP32 extended keys in libwally-core*/
+ 	const struct bip32_key_version bip32_key_version;
+ 	const bool is_elements;
++	const bool has_drivechain_block_extensions;
+ 	const u8 *fee_asset_tag;
+ };
+ 
+--- a/bitcoin/chainparams.c
++++ b/bitcoin/chainparams.c
+@@ -241,6 +241,7 @@
+      .p2sh_version = 13,
+      .testnet = false,
+      .fee_asset_tag = elements_slot24_fee_asset,
++     .has_drivechain_block_extensions = true,
+      /* CLN-internal BIP32 encoding, not the Elements+ wallet import format. */
+      .bip32_key_version = {.bip32_pubkey_version = BIP32_VER_MAIN_PUBLIC,
+                            .bip32_privkey_version = BIP32_VER_MAIN_PRIVATE},
+--- a/bitcoin/block.c
++++ b/bitcoin/block.c
+@@ -146,7 +146,7 @@
+ 	const u8 *p;
+ 	size_t len, i, num, templen;
+ 	struct sha256_ctx shactx;
+-	bool is_dynafed;
++	bool is_dynafed, has_bmm_proof = false;
+ 	u32 height;
+ 
+ 	if (hexlen && hex[hexlen-1] == '\n')
+@@ -171,6 +171,15 @@
+ 
+ 	pull(&p, &len, &b->hdr.merkle_hash, sizeof(b->hdr.merkle_hash));
+ 	sha256_update(&shactx, &b->hdr.merkle_hash, sizeof(b->hdr.merkle_hash));
++
++	if (chainparams->has_drivechain_block_extensions) {
++		/* Elements+ hashes the wire version and both optional commitments. */
++		if (b->hdr.version & 0x40000000U)
++			pull_and_hash(&p, &len, &shactx, 32);
++		has_bmm_proof = (b->hdr.version & (1U << 20)) != 0;
++		if (has_bmm_proof)
++			pull_and_hash(&p, &len, &shactx, 32);
++	}
+ 
+ 	b->hdr.timestamp = pull_le32(&p, &len);
+ 	sha256_le32(&shactx, b->hdr.timestamp);
+@@ -220,6 +229,17 @@
+ 		bitcoin_txid(b->tx[i], &b->txids[i]);
+ 	}
+ 
++	if (has_bmm_proof) {
++		u64 proof_len;
++		size_t prefix = varint_get(p, len, &proof_len);
++
++		/* The body proof is a CompactSize byte vector, outside the header hash. */
++		if (!prefix || prefix != varint_size(proof_len)
++		    || proof_len != len - prefix)
++			return tal_free(b);
++		pull(&p, &len, NULL, prefix + proof_len);
++	}
++
+ 	/* We should end up not overrunning, nor have extra */
+ 	if (!p || len)
+ 		return tal_free(b);

@@ -1,5 +1,6 @@
 """Measure ECX header timestamp gaps and rolling block-window spans."""
 import argparse
+from bisect import bisect_right
 import hashlib
 import json
 import socket
@@ -79,6 +80,11 @@ def summarize(raw):
         median_time_spans[n] = distribution([last - first for first, last in zip(mtp, mtp[n:])])
         spans[n]["min_end_height"] = BASE + n + sample.index(min(sample))
         spans[n]["max_end_height"] = BASE + n + sample.index(max(sample))
+    mtp_advances = {
+        seconds: max(bisect_right(mtp, start + seconds) - 1 - index
+                     for index, start in enumerate(mtp))
+        for seconds in (30, 60, 240, 300, 600, 900, 3600)
+    }
     return dict(base=BASE, tip=BASE+len(gaps), base_hash=hashes[0][::-1].hex(),
                 tip_hash=hashes[-1][::-1].hex(), first_fork_time=datetime.fromtimestamp(times[1], timezone.utc).isoformat(),
                 tip_time=datetime.fromtimestamp(times[-1], timezone.utc).isoformat(),
@@ -86,7 +92,8 @@ def summarize(raw):
                 longest_gap_end_height=BASE+1+gaps.index(max(gaps)),
                 counts={str(bound): sum(gap <= bound for gap in gaps) for bound in
                         (-1, 0, 60, 300, 600, 1800, 3600, 21600, 43200)},
-                window_seconds=spans, mtp_window_seconds=median_time_spans)
+                window_seconds=spans, mtp_window_seconds=median_time_spans,
+                max_mtp_height_advance=mtp_advances)
 
 
 if __name__ == "__main__":
