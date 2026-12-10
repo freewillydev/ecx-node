@@ -1,0 +1,89 @@
+{
+  "spot": {
+    "url": "https://api.coinbase.com/v2/prices/BTC-USD/spot",
+    "http": 200,
+    "date": "Thu, 10 Dec 2026 07:21:13 GMT",
+    "body": {
+      "data": {
+        "amount": "48472.705",
+        "base": "BTC",
+        "currency": "USD"
+      }
+    }
+  },
+  "size_reads": [
+    {
+      "target_usd": 25,
+      "deposit_ecx": "1.27465591",
+      "url": "https://sideshift.ai/api/v2/pair/ecx/btc?amount=1.27465591",
+      "http": 200,
+      "date": "Thu, 10 Dec 2026 07:21:13 GMT",
+      "body": {
+        "min": "0.33801207",
+        "max": "48.56495189",
+        "rate": "0.000404838667",
+        "depositCoin": "ECX",
+        "settleCoin": "BTC",
+        "depositNetwork": "ecx",
+        "settleNetwork": "bitcoin"
+      }
+    },
+    {
+      "target_usd": 100,
+      "deposit_ecx": "5.00953827",
+      "url": "https://sideshift.ai/api/v2/pair/ecx/btc?amount=5.00953827",
+      "http": 200,
+      "date": "Thu, 10 Dec 2026 07:21:14 GMT",
+      "body": {
+        "min": "0.33801375",
+        "max": "48.56519468",
+        "rate": "0.000411848336",
+        "depositCoin": "ECX",
+        "settleCoin": "BTC",
+        "depositNetwork": "ecx",
+        "settleNetwork": "bitcoin"
+      }
+    },
+    {
+      "target_usd": 600,
+      "deposit_ecx": "29.91217357",
+      "url": "https://sideshift.ai/api/v2/pair/ecx/btc?amount=29.91217357",
+      "http": 200,
+      "date": "Thu, 10 Dec 2026 07:21:14 GMT",
+      "body": {
+        "min": "0.33801207",
+        "max": "48.56495189",
+        "rate": "0.000413835858",
+        "depositCoin": "ECX",
+        "settleCoin": "BTC",
+        "depositNetwork": "ecx",
+        "settleNetwork": "bitcoin"
+      }
+    }
+  ],
+  "reverse": {
+    "url": "https://sideshift.ai/api/v2/pair/btc/ecx?amount=0.01237810",
+    "http": 200,
+    "date": "Thu, 10 Dec 2026 07:21:13 GMT",
+    "body": {
+      "min": "0.00006183",
+      "max": "0.61827165",
+      "rate": "2311.498691236943",
+      "depositCoin": "BTC",
+      "settleCoin": "ECX",
+      "depositNetwork": "bitcoin",
+      "settleNetwork": "ecx"
+    }
+  },
+  "lightning": {
+    "url": "https://sideshift.ai/api/v2/pair/ecx/btc-lightning",
+    "http": 500,
+    "date": "Thu, 10 Dec 2026 07:21:13 GMT",
+    "body": {
+      "error": {
+        "message": "Settle method is disabled",
+        "code": "SHIFT_UNAVAILABLE"
+      }
+    }
+  }
+}
