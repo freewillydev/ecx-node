@@ -1,0 +1,82 @@
+--- a/src/chainparams.h
++++ b/src/chainparams.h
+@@ -57,4 +57,7 @@
+ std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const std::string& chain);
+ void SelectParams(const std::string& chain);
+ 
++/** Select the offline Slot 24 fixture after its private base params are set. */
++void SelectElementsSlot24LabParams();
++
+ #endif // BITCOIN_CHAINPARAMS_H
+--- a/src/kernel/chainparams.h
++++ b/src/kernel/chainparams.h
+@@ -227,6 +227,7 @@
+     static std::unique_ptr<const CChainParams> SigNet(const SigNetOptions& options);
+     static std::unique_ptr<const CChainParams> Main();
+     static std::unique_ptr<const CChainParams> ElementsDrivechain();
++    static std::unique_ptr<const CChainParams> ElementsSlot24Lab();
+     static std::unique_ptr<const CChainParams> TestNet();
+     static std::unique_ptr<const CChainParams> TestNet4();
+ 
+--- a/src/chainparams.cpp
++++ b/src/chainparams.cpp
+@@ -241,3 +241,8 @@
+ {
+     SelectParams(ChainTypeMetaFrom(chain));
+ }
++
++void SelectElementsSlot24LabParams()
++{
++    globalChainParams = CChainParams::ElementsSlot24Lab();
++}
+--- a/src/kernel/chainparams.cpp
++++ b/src/kernel/chainparams.cpp
+@@ -2472,3 +2472,23 @@
+ {
+     return std::make_unique<const CElementsDrivechainParams>();
+ }
++
++std::unique_ptr<const CChainParams> CChainParams::ElementsSlot24Lab()
++{
++    class Slot24LabParams final : public CElementsDrivechainParams {
++    public:
++        Slot24LabParams()
++        {
++            // Keep production block zero and the pegged asset for the CLN test.
++            // Post-genesis blocks use local signed mining and a toy subsidy.
++            m_chain_type = ChainTypeMetaFrom(std::string{"elements-slot24-regtest"});
++            pchMessageStart = {0x24, 0x4c, 0x4e, 0x01};
++            m_is_mockable_chain = true;
++            consensus.drivechain_slot.reset();
++            consensus.has_parent_chain = false;
++            parentGenesisBlockHash.SetNull();
++            consensus.genesis_subsidy = COIN;
++        }
++    };
++    return std::make_unique<const Slot24LabParams>();
++}
+--- a/src/bitcoind.cpp
++++ b/src/bitcoind.cpp
+@@ -144,6 +144,22 @@
+     if (auto error = common::InitConfig(args, nullptr, require_production_chain)) {
+         return InitError(error->message, error->details);
+     }
++
++#ifdef ELEMENTS_FUNCTIONAL_TEST_ONLY
++    if (args.GetChainName() == "elements-slot24-regtest") {
++        if (!args.IsArgSet("-datadir") || args.IsArgSet("-rpcallowip")) {
++            return InitError(Untranslated("Slot 24 lab requires an explicit datadir and loopback-only RPC"));
++        }
++        args.ForceSetArg("-networkactive", "0");
++        args.ForceSetArg("-listen", "0");
++        args.ForceSetArg("-connect", "0");
++        args.ForceSetArg("-dnsseed", "0");
++        args.ForceSetArg("-fixedseeds", "0");
++        args.ForceSetArg("-validatepegin", "0");
++        args.ForceSetArg("-drivechainl1blocksync", "0");
++        SelectElementsSlot24LabParams();
++    }
++#endif
+ 
+     // Error out when loose non-argument tokens are encountered on command line
+     for (int i = 1; i < argc; i++) {
