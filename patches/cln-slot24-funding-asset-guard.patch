@@ -1,0 +1,277 @@
+--- a/bitcoin/tx.c
++++ b/bitcoin/tx.c
+@@ -821,24 +821,21 @@
+ struct amount_asset
+ wally_tx_output_get_amount(const struct wally_tx_output *output)
+ {
+-	struct amount_asset amount;
++	struct amount_asset amount = {0};
+ 	be64 raw;
+ 
+ 	if (chainparams->is_elements) {
+-		assert(output->asset_len == sizeof(amount.asset));
+-		memcpy(&amount.asset, output->asset, sizeof(amount.asset));
+-		/* We currently only support explicit value
+-		 * asset tags, others are confidential, so
+-		 * don't even try to assign a value to it. */
+-		if (output->asset[0] == 0x01) {
+-			memcpy(&raw, output->value + 1, sizeof(raw));
+-			amount.value = be64_to_cpu(raw);
+-		} else {
+-			amount.value = 0;
+-		}
++		/* An invalid amount has a zero tag and cannot be the policy asset. */
++		if (!output->asset || output->asset_len != sizeof(amount.asset)
++		    || output->asset[0] != 0x01
++		    || !output->value || output->value_len != 1 + sizeof(raw)
++		    || output->value[0] != 0x01)
++			return amount;
++
++		memcpy(amount.asset, output->asset, sizeof(amount.asset));
++		memcpy(&raw, output->value + 1, sizeof(raw));
++		amount.value = be64_to_cpu(raw);
+ 	} else {
+-		/* Do not assign amount.asset, we should never touch it in
+-		 * non-elements scenarios. */
+ 		amount.value = output->satoshi;
+ 	}
+ 
+--- a/plugins/bcli.c
++++ b/plugins/bcli.c
+@@ -725,6 +725,25 @@
+ 	tokens = json_parse_simple(res->output, res->output, res->output_len);
+ 	if (!tokens)
+ 		return command_err(cmd, res, "bad JSON: cannot parse");
++
++	if (chainparams->is_elements) {
++		const jsmntok_t *assettok = json_get_member(res->output, tokens, "asset");
++		const u8 *asset = assettok
++			? json_tok_bin_from_hex(cmd, res->output, assettok) : NULL;
++		bool usable = asset && tal_bytelen(asset) == ELEMENTS_ASSET_LEN - 1
++			&& json_get_member(res->output, tokens, "value");
++
++		/* RPC displays the asset ID in reverse wire order, without its tag. */
++		for (size_t i = 0; usable && i < ELEMENTS_ASSET_LEN - 1; i++)
++			usable = asset[i] == chainparams->fee_asset_tag[ELEMENTS_ASSET_LEN - 1 - i];
++		if (!usable) {
++			/* The backend only exposes spendable policy-asset outputs to CLN. */
++			response = jsonrpc_stream_success(cmd);
++			json_add_null(response, "amount");
++			json_add_null(response, "script");
++			return command_finished(cmd, response);
++		}
++	}
+ 
+ 	err = json_scan(tmpctx, res->output, tokens,
+ 		       "{value:%,scriptPubKey:{hex:%}}",
+--- a/bitcoin/psbt.h
++++ b/bitcoin/psbt.h
+@@ -260,6 +260,9 @@
+ 			     struct wally_psbt_output *out,
+ 			     const u8 *key, const void *value,
+ 			     size_t value_len);
++
++/* Reject funding PSETs whose inputs or outputs cannot be counted in sats. */
++bool psbt_elements_funding_is_explicit(const struct wally_psbt *psbt);
+ 
+ /* psbt_input_get_amount - Returns the value of this input
+  *
+--- a/bitcoin/psbt.c
++++ b/bitcoin/psbt.c
+@@ -594,6 +594,49 @@
+ 	return false;
+ }
+ 
++bool psbt_elements_funding_is_explicit(const struct wally_psbt *psbt)
++{
++	if (!chainparams->is_elements)
++		return true;
++
++	for (size_t i = 0; i < psbt->num_inputs; i++) {
++		const struct wally_psbt_input *in = &psbt->inputs[i];
++		struct amount_asset amt;
++
++		if (!in->utxo && !in->witness_utxo)
++			return false;
++		if (in->utxo) {
++			if (in->index >= in->utxo->num_outputs)
++				return false;
++			amt = wally_tx_output_get_amount(&in->utxo->outputs[in->index]);
++			if (!amount_asset_is_main(&amt))
++				return false;
++		}
++		if (in->witness_utxo) {
++			amt = wally_tx_output_get_amount(in->witness_utxo);
++			if (!amount_asset_is_main(&amt))
++				return false;
++		}
++	}
++
++	for (size_t i = 0; i < psbt->num_outputs; i++) {
++		const struct wally_psbt_output *out = &psbt->outputs[i];
++		size_t asset_len, value_len;
++		struct amount_asset amt;
++
++		if (!out->has_amount
++		    || wally_psbt_output_get_asset_commitment_len(out, &asset_len) != WALLY_OK
++		    || asset_len
++		    || wally_psbt_output_get_value_commitment_len(out, &value_len) != WALLY_OK
++		    || value_len)
++			return false;
++		amt = wally_psbt_output_get_amount(out);
++		if (!amount_asset_is_main(&amt))
++			return false;
++	}
++	return true;
++}
++
+ struct amount_sat psbt_input_get_amount(const struct wally_psbt *psbt,
+ 					size_t in)
+ {
+@@ -607,7 +650,13 @@
+ 	} else if (psbt->inputs[in].utxo) {
+ 		int idx = psbt->inputs[in].index;
+ 		struct wally_tx *prev_tx = psbt->inputs[in].utxo;
+-		val = amount_sat(prev_tx->outputs[idx].satoshi);
++		if (chainparams->is_elements) {
++			struct amount_asset amt = wally_tx_output_get_amount(&prev_tx->outputs[idx]);
++
++			val = amount_asset_to_sat(&amt);
++		} else {
++			val = amount_sat(prev_tx->outputs[idx].satoshi);
++		}
+ 	} else
+ 		abort();
+ 
+@@ -1068,7 +1117,7 @@
+ struct amount_asset
+ wally_psbt_output_get_amount(const struct wally_psbt_output *output)
+ {
+-    struct amount_asset amount;
++    struct amount_asset amount = {0};
+ 	size_t asset_out;
+ 
+     if (chainparams->is_elements) {
+@@ -1076,7 +1125,8 @@
+ 			amount.value = 0;
+ 			return amount;
+ 		}
+-		assert(asset_out == 32);
++		if (asset_out != 32)
++			return amount;
+ 		amount.asset[0] = 0x01; /* explicit */
+         /* We currently only support explicit value
+          * asset tags, others are confidential, so
+--- a/openingd/dualopend.c
++++ b/openingd/dualopend.c
+@@ -759,6 +759,8 @@
+ 	u32 funding_outnum = psbt->num_outputs;
+ 	size_t accepter_weight = 0;
+ 
++	if (!psbt_elements_funding_is_explicit(psbt))
++		return tal_strdup(ctx, "Funding PSET requires explicit policy-asset amounts");
+ 
+ 	/* BOLT #2:
+ 	 *
+@@ -1575,6 +1577,12 @@
+ 	struct psbt_changeset *cs = tx_state->changeset;
+ 	*aborted = false;
+ 
++	if (!psbt_elements_funding_is_explicit(*psbt)) {
++		open_abort(state, "Funding PSET requires explicit policy-asset amounts");
++		*aborted = true;
++		return !finished;
++	}
++
+ 	/* First we check our cached changes */
+ 	msg = psbt_changeset_get_next(tmpctx, &state->channel_id, cs);
+ 	if (msg)
+@@ -1584,6 +1592,12 @@
+ 	 * what changes they've got for us */
+ 	if (!fetch_psbt_changes(state, tx_state, *psbt,
+ 				&updated_psbt)) {
++		*aborted = true;
++		return !finished;
++	}
++
++	if (!psbt_elements_funding_is_explicit(updated_psbt)) {
++		open_abort(state, "Funding PSET update requires explicit policy-asset amounts");
+ 		*aborted = true;
+ 		return !finished;
+ 	}
+@@ -1988,7 +2002,12 @@
+ 			if (is_elements(chainparams)) {
+ 				struct amount_asset asset;
+ 
+-				amt = bitcoin_tx_output_get_amount_sat(tx, outpoint.n);
++				asset = bitcoin_tx_output_get_amount(tx, outpoint.n);
++				if (!amount_asset_is_main(&asset)) {
++					open_abort(state, "Funding input requires an explicit policy asset and value");
++					return false;
++				}
++				amt = amount_asset_to_sat(&asset);
+ 
+ 				/* FIXME: persist asset tags */
+ 				asset = amount_sat_to_asset(&amt,
+--- a/common/interactivetx.c
++++ b/common/interactivetx.c
+@@ -447,6 +447,9 @@
+ 	 * with no changes -- both indicate no changes */
+ 	if (!next_psbt)
+ 		next_psbt = ictx->current_psbt;
++	if (!psbt_elements_funding_is_explicit(ictx->current_psbt)
++	    || !psbt_elements_funding_is_explicit(next_psbt))
++		return tal_strdup(ctx, "Splice PSET requires explicit policy-asset amounts");
+ 
+ 	SUPERVERBOSE("itx get_changes %zu inputs -> %zu inputs",
+ 		     ictx->current_psbt->num_inputs,
+@@ -628,6 +631,13 @@
+ 			 *    identical to a previously added (and not
+ 			 *    removed) input's
+ 			 */
++			if (chainparams->is_elements) {
++				struct amount_asset amount = bitcoin_tx_output_get_amount(tx, outpoint.n);
++
++				if (!amount_asset_is_main(&amount))
++					return tal_strdup(ctx, "Splice input requires an explicit policy asset and value");
++			}
++
+ 			bitcoin_txid(tx, &outpoint.txid);
+ 			if (psbt_has_input(ictx->current_psbt, &outpoint))
+ 				return tal_fmt(ctx,
+--- a/channeld/channeld.c
++++ b/channeld/channeld.c
+@@ -3514,6 +3514,9 @@
+ 	const struct htlc *htlc;
+ 	bool opener = our_role == TX_INITIATOR;
+ 	u8 *msg;
++
++	if (!psbt_elements_funding_is_explicit(psbt))
++		splice_abort(peer, NULL, "Splice PSET requires explicit policy-asset amounts");
+ 
+ 	/* The channel funds less any pending htlcs */
+ 	in[TX_INITIATOR] = peer->channel->view->owed[opener ? LOCAL : REMOTE];
+--- a/lightningd/dual_open_control.c
++++ b/lightningd/dual_open_control.c
+@@ -2812,6 +2812,10 @@
+ 			 NULL))
+ 		return command_param_failed();
+ 
++	if (!psbt_elements_funding_is_explicit(info->psbt))
++		return command_fail(cmd, JSONRPC2_INVALID_PARAMS,
++				    "Funding PSET requires explicit policy-asset amounts");
++
+ 	psbt_val = AMOUNT_SAT(0);
+ 	for (size_t i = 0; i < info->psbt->num_inputs; i++) {
+ 		struct amount_sat in_amt = psbt_input_get_amount(info->psbt, i);
+@@ -3508,6 +3512,10 @@
+ 		return command_fail(cmd, JSONRPC2_INVALID_PARAMS,
+ 				    "Must pass in 'compact_lease' if requesting"
+ 				    " funds from peer");
++	if (!psbt_elements_funding_is_explicit(info->psbt))
++		return command_fail(cmd, JSONRPC2_INVALID_PARAMS,
++				    "Funding PSET requires explicit policy-asset amounts");
++
+ 	psbt_val = AMOUNT_SAT(0);
+ 	for (size_t i = 0; i < info->psbt->num_inputs; i++) {
+ 		struct amount_sat in_amt = psbt_input_get_amount(info->psbt, i);
